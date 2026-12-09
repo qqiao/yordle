@@ -29,32 +29,41 @@
 
 ---
 
-## Task T2: Resolve Go module vulnerability and verify Go security/quality checks
+## Task T2: Resolve Go module & standard-library vulnerabilities via module updates and coordinated Go 1.26.12 patch bump
 
-**Description:** Update Go module dependencies in `go.mod` and `go.sum` on a fresh coder branch off `fix/github-actions-audit` to upgrade `go.opentelemetry.io/otel/trace` to `>=v1.47.0` (resolving `GHSA-q7gw-24fr-5p69`) and ensure `govulncheck`, `go vet`, `staticcheck`, and emulator-backed integration tests all pass cleanly.
+**Description:** Update Go module dependencies in `go.mod` and `go.sum` (already implemented on `fix/github-actions-audit-t2` commit `99945df7d177eb9c524c9db66e0c942bc494389d` with `go.opentelemetry.io/otel/trace v1.47.0`, `golang.org/x/net v0.62.0`, `golang.org/x/crypto v0.59.0`) and apply the coordinated Go `1.26.6` → `1.26.12` toolchain patch update across `go.mod`, `.go-version`, `scripts/setup-dev.sh`, `.github/workflows/build.yml` (1-line `GOTOOLCHAIN` pin ONLY), and `README.md` on the same coder branch (`fix/github-actions-audit-t2`) so `govulncheck`, `go vet`, `staticcheck`, and emulator-backed integration tests all exit `0`.
 
 **Acceptance criteria:**
 - [ ] Baseline captured before edits (`go list -m go.opentelemetry.io/otel/trace` showing `v1.45.0` and baseline `go run golang.org/x/vuln/cmd/govulncheck@v1.6.0 ./...` output).
-- [ ] `go.opentelemetry.io/otel/trace` (and aligned `go.opentelemetry.io/otel/*` indirect modules as required by `go mod tidy`) upgraded to `>=v1.47.0`, plus any other module flagged by `govulncheck`.
-- [ ] `go.mod` preserves `go 1.26.0` and `toolchain go1.26.6` (matching `.go-version`); `go mod tidy` produces no further diff; no `.github/` or Go source/test edits.
-- [ ] `go run golang.org/x/vuln/cmd/govulncheck@v1.6.0 ./...` exits `0` with zero vulnerabilities.
-- [ ] `go vet ./...`, `GOTOOLCHAIN=go1.26.6 go run honnef.co/go/tools/cmd/staticcheck@2026.1 ./...`, and `CLOUDSDK_CORE_PROJECT=local-test yarn test` (emulator-backed `go test -race -count=1 ./...`) all exit `0`.
-- [ ] Security check results (`govulncheck` + `GHSA-q7gw-24fr-5p69` resolution) and performance note (test timing or why runtime benchmarking is inapplicable) reported on the sub-issue.
+- [ ] `go.opentelemetry.io/otel/trace` (and aligned `go.opentelemetry.io/otel/*` indirect modules as required by `go mod tidy`) upgraded to `>=v1.47.0`, plus any other module flagged by `govulncheck` (`golang.org/x/net >= v0.62.0`, `golang.org/x/crypto >= v0.59.0`).
+- [ ] Coordinated Go `1.26.12` patch update applied atomically:
+  - `go.mod` preserves `go 1.26.0` and sets `toolchain go1.26.12`; `go mod tidy` produces no further diff.
+  - `.go-version` is set to `1.26.12` (matching `go.mod` `toolchain`).
+  - `scripts/setup-dev.sh` updates `GO_SHA256` to `625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f` (verified from `https://go.dev/dl/?mode=json&include=all` for `go1.26.12.linux-amd64.tar.gz`) and passes `bash -n scripts/setup-dev.sh`.
+  - `.github/workflows/build.yml` diff is strictly the 1-line `GOTOOLCHAIN=go1.26.6` → `GOTOOLCHAIN=go1.26.12` change on the Staticcheck step (zero audit-gate or workflow-logic changes).
+  - `README.md` updates `Go 1.26.6` → `Go 1.26.12` in the pinned tools list.
+- [ ] `GOTOOLCHAIN=go1.26.12 go run golang.org/x/vuln/cmd/govulncheck@v1.6.0 ./...` exits `0` with zero vulnerabilities.
+- [ ] `GOTOOLCHAIN=go1.26.12 go vet ./...`, `GOTOOLCHAIN=go1.26.12 go run honnef.co/go/tools/cmd/staticcheck@2026.1 ./...`, and `GOTOOLCHAIN=go1.26.12 CLOUDSDK_CORE_PROJECT=local-test yarn test` (emulator-backed `go test -race -count=1 ./...`) all exit `0`.
+- [ ] Security check results (`govulncheck` + `GHSA-q7gw-24fr-5p69` and Go stdlib CVE resolution) and performance note (test timing or why runtime benchmarking is inapplicable) reported on the sub-issue.
 
 **Verification:**
 - [ ] Baseline (before edit): `go list -m go.opentelemetry.io/otel/trace` and `go run golang.org/x/vuln/cmd/govulncheck@v1.6.0 ./...`
-- [ ] Tidiness check: `go mod tidy && git diff --exit-code`
-- [ ] Security check: `go run golang.org/x/vuln/cmd/govulncheck@v1.6.0 ./...`
-- [ ] Quality & test checks: `go vet ./... && GOTOOLCHAIN=go1.26.6 go run honnef.co/go/tools/cmd/staticcheck@2026.1 ./... && CLOUDSDK_CORE_PROJECT=local-test yarn test`
-- [ ] Scope check: `git diff --name-only <base-sha>..HEAD` contains only `go.mod` and `go.sum`
+- [ ] Syntax & tidiness checks: `bash -n scripts/setup-dev.sh && go mod tidy && git diff --exit-code`
+- [ ] Security check: `GOTOOLCHAIN=go1.26.12 go run golang.org/x/vuln/cmd/govulncheck@v1.6.0 ./...`
+- [ ] Quality & test checks: `GOTOOLCHAIN=go1.26.12 go vet ./... && GOTOOLCHAIN=go1.26.12 go run honnef.co/go/tools/cmd/staticcheck@2026.1 ./... && GOTOOLCHAIN=go1.26.12 CLOUDSDK_CORE_PROJECT=local-test yarn test`
+- [ ] Scope check: `git diff --name-only <base-sha>..HEAD` contains only `go.mod`, `go.sum`, `.go-version`, `scripts/setup-dev.sh`, `.github/workflows/build.yml`, and `README.md`
 
-**Dependencies:** None (ready immediately after Reviewer approves planning SHA; parallel with `T1`)
+**Dependencies:** None for module remediation; Go `1.26.12` patch edits require Reviewer approval of the revised V1.1 planning SHA (disjoint from `T1`).
 
 **Files likely touched:**
 - `go.mod`
 - `go.sum`
+- `.go-version`
+- `scripts/setup-dev.sh`
+- `.github/workflows/build.yml` (1-line `GOTOOLCHAIN` pin ONLY)
+- `README.md` (1-line Go version doc ONLY)
 
-**Estimated scope:** Small (2 files)
+**Estimated scope:** Medium (6 files; 2 module manifests + 4 single-line/hash toolchain pin updates)
 
 ---
 
@@ -62,5 +71,5 @@
 
 - [ ] Both `T1` and `T2` individually reviewed, verified, merged serially into `fix/github-actions-audit`, and coder branches deleted.
 - [ ] Full `.github/workflows/build.yml` verification suite passes on final `fix/github-actions-audit` tip (`go vet`, `staticcheck`, `yarn lint`, `yarn typecheck`, `yarn test`, `yarn build`, `yarn npm audit --all --recursive --severity high`, `govulncheck`).
-- [ ] `git diff origin/main..fix/github-actions-audit -- .github/` is empty.
+- [ ] `git diff origin/main..fix/github-actions-audit -- .github/` contains strictly the 1-line `GOTOOLCHAIN=go1.26.12` pin sync in `.github/workflows/build.yml` (no new files or audit-rule changes).
 - [ ] GitHub Actions `build` workflow succeeds on `fix/github-actions-audit`.
