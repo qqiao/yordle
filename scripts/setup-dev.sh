@@ -23,7 +23,7 @@ GO_VERSION=$(tr -d '\n\r' < .go-version)
 NODE_VERSION=$(tr -d '\n\r' < .node-version)
 GCLOUD_VERSION=587.0.0
 # Go/Node checksums from official manifests; Google CLI from its versioned archive.
-GO_SHA256=708effb774be8237570d0add163225abbdfaf4fca28b2611df167beba4feef89
+GO_SHA256=625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f
 NODE_SHA256=f625d97cd707df4ff96254916fbc5ff014f09c09effe5a1e0ca8f6d41a8789d4
 GCLOUD_SHA256=57df2448d259c654796a3703af8e5b53a02d439715b2034d6bb811efc2d6dd7b
 [[ $(awk '$1 == "toolchain" {print $2}' go.mod) == "go$GO_VERSION" ]] || {
