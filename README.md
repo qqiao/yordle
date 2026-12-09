@@ -22,7 +22,7 @@ moving the checkout, rerun setup to regenerate absolute paths.
 
 Pinned development tools:
 
-- Go 1.26.6 (`.go-version` and the `go.mod` toolchain directive)
+- Go 1.26.12 (`.go-version` and the `go.mod` toolchain directive)
 - Node.js 24.19.0 (`.node-version`, within CI's existing Node 24 line)
 - Yarn 4.18.0 (`package.json` and the checked-in `.yarn/releases` file)
 - Google Cloud CLI 587.0.0, including `beta` and `cloud-datastore-emulator`
