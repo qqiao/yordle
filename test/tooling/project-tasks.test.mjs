@@ -720,8 +720,51 @@ test('test task fails fast without spawning gcloud when port 23333 is occupied',
   }
 });
 
+for (const [host, records, expectedFamily] of [
+  ['0.0.0.0', [{ address: '::1', family: 6 }], 4],
+  ['::', [{ address: '127.0.0.1', family: 4 }], 6],
+]) {
+  test(`wildcard occupancy skips IPv${expectedFamily} absent from localhost resolution`, async () => {
+    const childEnv = { ...process.env };
+    // Launch an independent test runner instead of inheriting this worker's role.
+    delete childEnv.NODE_TEST_CONTEXT;
+    const preload = `
+      import dns from 'node:dns/promises';
+      import { syncBuiltinESMExports } from 'node:module';
+      dns.lookup = async () => ${JSON.stringify(records)};
+      syncBuiltinESMExports();
+    `;
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [
+        '--import',
+        `data:text/javascript,${encodeURIComponent(preload)}`,
+        '--test',
+        '--test-timeout=60000',
+        '--test-reporter=tap',
+        `--test-name-pattern=^test and start tasks reject wildcard ${host}:23333 listeners`,
+        import.meta.filename,
+      ],
+      { env: childEnv },
+    );
+
+    assert.match(
+      stdout,
+      new RegExp(`# SKIP localhost does not resolve to IPv${expectedFamily}`),
+    );
+    assert.match(stdout, /# skipped 1/);
+    assert.match(stdout, /# fail 0/);
+  });
+}
+
 for (const host of ['0.0.0.0', '::']) {
   test(`test and start tasks reject wildcard ${host}:23333 listeners before spawning gcloud`, async t => {
+    const records = await lookup('localhost', { all: true });
+    const expectedFamily = host.includes(':') ? 6 : 4;
+    if (!records.some(record => record.family === expectedFamily)) {
+      t.skip(`localhost does not resolve to IPv${expectedFamily}`);
+      return;
+    }
     const root = await mkdtemp(join(tmpdir(), 'yordle-wildcard-port-'));
     const binDir = join(root, 'bin');
     let server;
