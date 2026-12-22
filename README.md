@@ -73,7 +73,6 @@ camelCase. The filename convention is enforced by `yarn lint`.
 Other Readings
 --------------
 - [Lit](https://lit.dev): Yordle's user interface framework.
-- [Redux](https://redux.js.org/): Yordle's state management library.
 
 Getting Yordle
 --------------
@@ -112,10 +111,12 @@ the same checks as CI:
     go run golang.org/x/vuln/cmd/govulncheck@v1.6.0 ./...
 
 `yarn test` runs the frontend/tooling tests and starts a temporary Datastore
-emulator on port 23333 for `go test -race -count=1 ./...`, then stops it.
-`go test ./...` alone is not a substitute for the emulator-backed suite.
-For fast frontend-only checks, use `yarn test:frontend` and `yarn test:tooling`.
-`yarn build` requires `CLOUDSDK_CORE_PROJECT` even though it does not deploy.
+emulator on port 23333 (via `scripts/project-tasks.mjs`) for
+`go test -race -count=1 ./...`, then stops it. `go test ./...` alone is not a
+substitute for the emulator-backed suite. For fast frontend-only checks, use
+`yarn test:frontend`; `yarn test:tooling` runs the Node tooling tests (which
+bind port 23333). `yarn build` requires `CLOUDSDK_CORE_PROJECT` even though it
+does not deploy.
 
 #### Deploying to Google App Engine
 Please ensure that you have correctly setup your Google Cloud SDK user
