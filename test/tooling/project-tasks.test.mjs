@@ -86,6 +86,7 @@ async function createMinimalAppFixture(root) {
 async function writeStubExecutable(binDir, name, scriptBody) {
   const executablePath = join(binDir, name);
   const content = `#!/usr/bin/env node\n${scriptBody}\n`;
+  await writeFile(join(binDir, 'package.json'), '{"type":"module"}\n');
   await writeFile(executablePath, content, { mode: 0o755 });
   await chmod(executablePath, 0o755);
   return executablePath;
@@ -158,6 +159,27 @@ async function closeServer(server) {
     server.close(() => resolveClose());
   });
 }
+
+test('stub executables use ESM inside a CommonJS temporary directory', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'yordle-stub-module-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, 'package.json'), '{"type":"commonjs"}\n');
+  const binDir = join(root, 'bin');
+  await mkdir(binDir);
+  const marker = join(root, 'stub.ran');
+  const executable = await writeStubExecutable(
+    binDir,
+    'stub',
+    `
+    import { writeFileSync } from 'node:fs';
+    writeFileSync(${JSON.stringify(marker)}, 'ran');
+    `,
+  );
+
+  await execFileAsync(process.execPath, [executable]);
+
+  assert.equal(await readFile(marker, 'utf8'), 'ran');
+});
 
 test('CLI rejects missing, invalid, or extra task arguments with exit code 1', async () => {
   for (const args of [[], ['unknown'], ['clean', 'extra']]) {
@@ -927,8 +949,8 @@ test(
           args: process.argv.slice(2),
           cwd: process.cwd(),
         }));
-        writeFileSync(${JSON.stringify(goPidFile)}, String(process.pid));
         process.on('SIGTERM', () => {});
+        writeFileSync(${JSON.stringify(goPidFile)}, String(process.pid));
         setInterval(() => {}, 1000);
         `,
       );
@@ -1093,8 +1115,8 @@ test('start task reaps go process group when emulator exits unexpectedly mid-run
     'go',
     `
     import { writeFileSync } from 'node:fs';
-    writeFileSync(${JSON.stringify(goPidFile)}, String(process.pid));
     process.on('SIGTERM', () => {});
+    writeFileSync(${JSON.stringify(goPidFile)}, String(process.pid));
     setInterval(() => {}, 1000);
     `,
   );
@@ -1285,7 +1307,7 @@ test(
         writeFileSync(${JSON.stringify(stoppingFile)}, 'stopping');
         setTimeout(() => {
           server.close(() => process.exit(0));
-        }, 400);
+        }, 2_000);
       });
       `,
     );
