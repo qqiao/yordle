@@ -40,6 +40,9 @@
   },
   "packageManager": "yarn@4.18.0",
   "resolutions": {
+    "@lit/localize-tools/parse5": "^8.1.1",
+    "@parse5/tools/parse5": "^8.1.1",
+    "eslint-plugin-lit-a11y/parse5": "^8.1.1",
     "node-gyp/tar": "^8.0.2"
   }
 }

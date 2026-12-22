@@ -1279,13 +1279,6 @@ __metadata:
   languageName: node
   linkType: hard
 
-"entities@npm:^6.0.0":
-  version: 6.0.1
-  resolution: "entities@npm:6.0.1"
-  checksum: 10/62af1307202884349d2867f0aac5c60d8b57102ea0b0e768b16246099512c28e239254ad772d6834e7e14cb1b6f153fc3d0c031934e3183b086c86d3838d874a
-  languageName: node
-  linkType: hard
-
 "entities@npm:^7.0.1":
   version: 7.0.1
   resolution: "entities@npm:7.0.1"
@@ -1293,10 +1286,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"entities@npm:^8.0.0":
-  version: 8.0.0
-  resolution: "entities@npm:8.0.0"
-  checksum: 10/d6e2ba75e444fb101ee2fbb07c839e687306c8a509426b75186619c19196f97c1db9932ca083f823c03e4a20e7407b654aa34de8cbb7770468e20fb2d4573a0e
+"entities@npm:^9.0.0":
+  version: 9.0.0
+  resolution: "entities@npm:9.0.0"
+  checksum: 10/bbb55a5c7e701f484fd0fbf6d9ffc9748b6eac9d27cdf73d18a1917e18efc0d8cf747bbd363018921fd0c3fa7f8fc6d2940bfa751363a2194c90840acc9dc716
   languageName: node
   linkType: hard
 
@@ -1411,14 +1404,14 @@ __metadata:
   linkType: hard
 
 "eslint-plugin-lit@npm:^2.0.0, eslint-plugin-lit@npm:^2.3.1":
-  version: 2.3.1
-  resolution: "eslint-plugin-lit@npm:2.3.1"
+  version: 2.4.0
+  resolution: "eslint-plugin-lit@npm:2.4.0"
   dependencies:
-    parse5: "npm:^8.0.1"
-    parse5-htmlparser2-tree-adapter: "npm:^8.0.1"
+    parse5: "npm:^8.1.1"
+    parse5-htmlparser2-tree-adapter: "npm:^8.0.2"
   peerDependencies:
     eslint: ">= 8"
-  checksum: 10/e1de53d3e8dc4d7e43dba67ad66cbc150025a52e6c30877874f162dfc5625b323c6f0d04beb727d7b97ff8e33a9a5a0a224b0711e7817b9ab8ef2bc77bed6cce
+  checksum: 10/82254a1fc82d501baafee33addd8aa52d0bb50a8ed316321ca4da7e86b1df2aedba3d16e12c31fc06cb9e8da8ca21bd8c449c2e5caab9e12bd182a7a23f65110
   languageName: node
   linkType: hard
 
@@ -2239,13 +2232,13 @@ __metadata:
   languageName: node
   linkType: hard
 
-"parse5-htmlparser2-tree-adapter@npm:^8.0.1":
-  version: 8.0.1
-  resolution: "parse5-htmlparser2-tree-adapter@npm:8.0.1"
+"parse5-htmlparser2-tree-adapter@npm:^8.0.2":
+  version: 8.0.2
+  resolution: "parse5-htmlparser2-tree-adapter@npm:8.0.2"
   dependencies:
     domhandler: "npm:^6.0.1"
-    parse5: "npm:^8.0.0"
-  checksum: 10/6d7590d247752f6259d6f8d6c5e44e074ec3b7665ed9ea95f877a5b341f756b61af2aeadc5b773942420c052123915a26d59bada9c794071ad7e8da8997fb984
+    parse5: "npm:^8.1.1"
+  checksum: 10/8ff6509a7a7f96a7223c4b04dae50431eb471c5eb8df49eececeaf603639cfac12bfe3a3792fe1522180224a48b3e03ce755e5e45b8c1c6a38de889b5a23a625
   languageName: node
   linkType: hard
 
@@ -2263,21 +2256,12 @@ __metadata:
   languageName: node
   linkType: hard
 
-"parse5@npm:^7.0.0, parse5@npm:^7.1.1, parse5@npm:^7.1.2":
-  version: 7.3.0
-  resolution: "parse5@npm:7.3.0"
+"parse5@npm:^8.1.1":
+  version: 8.1.1
+  resolution: "parse5@npm:8.1.1"
   dependencies:
-    entities: "npm:^6.0.0"
-  checksum: 10/b0e48be20b820c655b138b86fa6fb3a790de6c891aa2aba536524f8027b4dca4fe538f11a0e5cf2f6f847d120dbb9e4822dcaeb933ff1e10850a2ef0154d1d88
-  languageName: node
-  linkType: hard
-
-"parse5@npm:^8.0.0, parse5@npm:^8.0.1":
-  version: 8.0.1
-  resolution: "parse5@npm:8.0.1"
-  dependencies:
-    entities: "npm:^8.0.0"
-  checksum: 10/671dedfe7cbf4714414317bc8c6b2a14c61ef44f8fd90c983b5b1870653af5aa2e3b4e25e38e9538a7120ea2b688c50908830da2bd0930d8fd4bce34aed024eb
+    entities: "npm:^9.0.0"
+  checksum: 10/715d98bbd618d25f28316642060b26fde79a619dc342f07f5ad7243327e378ee949a4029d0aae025ffe4b5eed801f5c8badb852ce29c96fe62c8e48b410113ba
   languageName: node
   linkType: hard
 
@@ -2472,11 +2456,11 @@ __metadata:
   linkType: hard
 
 "semver@npm:^7.3.5, semver@npm:^7.7.2, semver@npm:^7.7.3":
-  version: 7.8.5
-  resolution: "semver@npm:7.8.5"
+  version: 7.8.6
+  resolution: "semver@npm:7.8.6"
   bin:
     semver: bin/semver.js
-  checksum: 10/9b01d2ff11e6e4a4539b7ca3c5f280c8704cb397a28504469f2ed4f00ad2194748d756647362a9712fff30984d15772ab7f083108c2fb508e2096ae9e708f22c
+  checksum: 10/76fd62a781a9c58464e4d4b1b9c99c404063d8133fff8a0753e66b1bd826bfb720d843664e7ab1268c0fb7134d04df9f3b8788eb2f1000c509648e0eeac03921
   languageName: node
   linkType: hard
 
