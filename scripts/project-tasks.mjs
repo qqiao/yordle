@@ -18,6 +18,7 @@
  */
 
 import { lookup } from 'node:dns/promises';
+import { realpathSync } from 'node:fs';
 import { copyFile, glob, mkdir, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -528,10 +529,18 @@ export async function runProjectTask(
   await runWithDatastore(task, project, { root, env });
 }
 
-const invokedPath = process.argv[1];
+let invokedPath = process.argv[1];
+if (invokedPath !== undefined) {
+  invokedPath = resolve(invokedPath);
+  try {
+    invokedPath = realpathSync(invokedPath);
+  } catch {
+    // An importing process may supply an entrypoint that does not exist.
+  }
+}
 if (
   invokedPath !== undefined &&
-  import.meta.url === pathToFileURL(resolve(invokedPath)).href
+  import.meta.url === pathToFileURL(invokedPath).href
 ) {
   try {
     if (process.argv.length > 3) {

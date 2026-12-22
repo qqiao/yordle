@@ -29,6 +29,7 @@ import {
   readFile,
   realpath,
   rm,
+  symlink,
   writeFile,
 } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -174,6 +175,50 @@ test('CLI rejects missing, invalid, or extra task arguments with exit code 1', a
     runProjectTask('invalid'),
     /Usage: node scripts\/project-tasks\.mjs clean\|copy\|test\|start\|deploy/,
   );
+});
+
+test('CLI rejects invalid tasks through a symlinked directory', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'yordle-cli-symlink-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const linkedScripts = join(root, 'scripts');
+  await symlink(dirname(SCRIPT_PATH), linkedScripts, 'dir');
+
+  await assert.rejects(
+    execFileAsync(process.execPath, [
+      join(linkedScripts, 'project-tasks.mjs'),
+      'unknown',
+    ]),
+    error =>
+      error.code === 1 &&
+      error.stderr.includes(
+        'Usage: node scripts/project-tasks.mjs clean|copy|test|start|deploy',
+      ),
+  );
+});
+
+test('CLI clean removes build artifacts through a symlinked directory', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'yordle-clean-symlink-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const linkedScripts = join(root, 'scripts');
+  await symlink(dirname(SCRIPT_PATH), linkedScripts, 'dir');
+  await mkdir(join(root, 'dist', 'assets'), { recursive: true });
+  await mkdir(join(root, 'out-tsc', 'src'), { recursive: true });
+  await writeFile(join(root, 'keep.txt'), 'keep');
+  const envWithoutProject = { ...process.env };
+  delete envWithoutProject.CLOUDSDK_CORE_PROJECT;
+
+  await execFileAsync(
+    process.execPath,
+    [join(linkedScripts, 'project-tasks.mjs'), 'clean'],
+    {
+      cwd: root,
+      env: envWithoutProject,
+    },
+  );
+
+  assert.equal(await pathExists(join(root, 'dist')), false);
+  assert.equal(await pathExists(join(root, 'out-tsc')), false);
+  assert.equal(await readFile(join(root, 'keep.txt'), 'utf8'), 'keep');
 });
 
 test('cleanBuildArtifacts and clean task remove dist/ and out-tsc/ idempotently without CLOUDSDK_CORE_PROJECT', async t => {
