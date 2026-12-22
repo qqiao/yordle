@@ -145,7 +145,7 @@ async function killPidFromFile(pidFile) {
 }
 
 async function listenOnAddress(host, port) {
-  const server = createServer();
+  const server = createServer(socket => socket.destroy());
   await new Promise((resolveListen, rejectListen) => {
     server.once('error', rejectListen);
     server.listen({ host, port, ipv6Only: host.includes(':') }, resolveListen);
@@ -684,6 +684,56 @@ test('test task fails fast without spawning gcloud when port 23333 is occupied',
     }
   }
 });
+
+for (const host of ['0.0.0.0', '::']) {
+  test(`test and start tasks reject wildcard ${host}:23333 listeners before spawning gcloud`, async t => {
+    const root = await mkdtemp(join(tmpdir(), 'yordle-wildcard-port-'));
+    const binDir = join(root, 'bin');
+    let server;
+    t.after(async () => {
+      if (server) {
+        await closeServer(server);
+      }
+      await rm(root, { recursive: true, force: true });
+    });
+    try {
+      server = await listenOnAddress(host, 23333);
+    } catch (error) {
+      if (error.code === 'EADDRNOTAVAIL' || error.code === 'EAFNOSUPPORT') {
+        t.skip(`${host} is unsupported on this host`);
+        return;
+      }
+      throw error;
+    }
+
+    await mkdir(binDir);
+    const spawnedMarker = join(root, 'gcloud.spawned');
+    await writeStubExecutable(
+      binDir,
+      'gcloud',
+      `
+      import { writeFileSync } from 'node:fs';
+      writeFileSync(${JSON.stringify(spawnedMarker)}, 'spawned');
+      process.exit(99);
+      `,
+    );
+
+    for (const task of ['test', 'start']) {
+      await assert.rejects(
+        runProjectTask(task, {
+          cwd: root,
+          env: {
+            ...process.env,
+            CLOUDSDK_CORE_PROJECT: 'local-test',
+            PATH: buildStubPath(binDir),
+          },
+        }),
+        /Port 23333 is already in use on /,
+      );
+      assert.equal(await pathExists(spawnedMarker), false);
+    }
+  });
+}
 
 test('test task starts emulator, runs go test, propagates exit code, and reaps process groups', async t => {
   const root = await mkdtemp(join(tmpdir(), 'yordle-task-test-'));

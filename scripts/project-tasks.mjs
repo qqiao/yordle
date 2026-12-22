@@ -20,7 +20,7 @@
 import { lookup } from 'node:dns/promises';
 import { realpathSync } from 'node:fs';
 import { copyFile, glob, mkdir, rm } from 'node:fs/promises';
-import { createServer } from 'node:net';
+import { createConnection, createServer } from 'node:net';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
@@ -88,6 +88,37 @@ function isExcludedRelativePath(relativePath) {
   return relativePath.endsWith('_test.go');
 }
 
+function checkAddressListening(host, port) {
+  return new Promise((resolveCheck, rejectCheck) => {
+    const socket = createConnection({ host, port });
+    socket.setTimeout(500);
+    socket.once('connect', () => {
+      socket.destroy();
+      rejectCheck(new Error(`Port ${port} is already in use on ${host}`));
+    });
+    socket.once('error', error => {
+      socket.destroy();
+      if (
+        [
+          'ECONNREFUSED',
+          'EADDRNOTAVAIL',
+          'EAFNOSUPPORT',
+          'EHOSTUNREACH',
+          'ENETUNREACH',
+        ].includes(error.code)
+      ) {
+        resolveCheck();
+        return;
+      }
+      rejectCheck(error);
+    });
+    socket.once('timeout', () => {
+      socket.destroy();
+      resolveCheck();
+    });
+  });
+}
+
 function checkAddressAvailable(host, port) {
   return new Promise((resolveCheck, rejectCheck) => {
     const server = createServer();
@@ -130,6 +161,7 @@ async function ensurePortAvailable(port) {
   const records = await lookup('localhost', { all: true });
   const uniqueAddresses = [...new Set(records.map(record => record.address))];
   for (const address of uniqueAddresses) {
+    await checkAddressListening(address, port);
     await checkAddressAvailable(address, port);
   }
 }
