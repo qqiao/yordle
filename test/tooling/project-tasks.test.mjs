@@ -458,6 +458,48 @@ test('waitForDatastore caps per-request timeout to remaining timeoutMs', async (
   );
 });
 
+test('waitForDatastore rejects if signal aborts or child exits during OK response or body cancel', async () => {
+  const controller = new AbortController();
+  await assert.rejects(
+    waitForDatastore(
+      { exitCode: null, signalCode: null },
+      {
+        timeoutMs: 2_000,
+        signal: controller.signal,
+        fetchHealth: async () => ({
+          ok: true,
+          status: 200,
+          body: {
+            cancel: async () => {
+              controller.abort(new Error('aborted-during-cancel'));
+            },
+          },
+        }),
+      },
+    ),
+    /aborted-during-cancel/,
+  );
+
+  const exitingChild = { exitCode: null, signalCode: null };
+  await assert.rejects(
+    waitForDatastore(exitingChild, {
+      timeoutMs: 2_000,
+      fetchHealth: async () => {
+        exitingChild.exitCode = 4;
+        return {
+          ok: true,
+          status: 200,
+          body: { cancel: async () => {} },
+        };
+      },
+    }),
+    error =>
+      error instanceof Error &&
+      error.exitCode === 4 &&
+      /Datastore emulator exited before becoming ready/.test(error.message),
+  );
+});
+
 test('waitForDatastore fails immediately on early exit, child error, abort signal, or timeout', async () => {
   await assert.rejects(
     waitForDatastore(
@@ -601,13 +643,15 @@ test('test task fails fast without spawning gcloud when port 23333 is occupied',
 test('test task starts emulator, runs go test, propagates exit code, and reaps process groups', async t => {
   const root = await mkdtemp(join(tmpdir(), 'yordle-task-test-'));
   const binDir = await mkdtemp(join(tmpdir(), 'yordle-bin-test-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  t.after(() => rm(binDir, { recursive: true, force: true }));
-
   const gcloudRecordFile = join(root, 'gcloud.json');
   const goRecordFile = join(root, 'go.json');
   const emulatorChildPidFile = join(root, 'emulator-child.pid');
   const goExitCodeFile = join(root, 'go-exit-code.txt');
+  t.after(async () => {
+    await killPidFromFile(emulatorChildPidFile);
+    await rm(root, { recursive: true, force: true });
+    await rm(binDir, { recursive: true, force: true });
+  });
   await writeFile(goExitCodeFile, '0');
 
   await writeStubExecutable(
@@ -742,13 +786,25 @@ test(
     ]) {
       const root = await mkdtemp(join(tmpdir(), `yordle-sig-${signal}-`));
       const binDir = await mkdtemp(join(tmpdir(), `yordle-bin-${signal}-`));
-      t.after(() => rm(root, { recursive: true, force: true }));
-      t.after(() => rm(binDir, { recursive: true, force: true }));
-
-      await mkdir(join(root, 'dist'), { recursive: true });
       const emulatorPidFile = join(root, 'emulator.pid');
       const goPidFile = join(root, 'go.pid');
       const goArgsFile = join(root, 'go.args.json');
+      let cli = null;
+      t.after(async () => {
+        if (cli?.pid && cli.exitCode === null && cli.signalCode === null) {
+          try {
+            process.kill(cli.pid, 'SIGKILL');
+          } catch {
+            // Already stopped.
+          }
+        }
+        await killPidFromFile(emulatorPidFile);
+        await killPidFromFile(goPidFile);
+        await rm(root, { recursive: true, force: true });
+        await rm(binDir, { recursive: true, force: true });
+      });
+
+      await mkdir(join(root, 'dist'), { recursive: true });
 
       await writeStubExecutable(
         binDir,
@@ -782,7 +838,7 @@ test(
         `,
       );
 
-      const cli = spawn(process.execPath, [SCRIPT_PATH, 'start'], {
+      cli = spawn(process.execPath, [SCRIPT_PATH, 'start'], {
         cwd: root,
         env: {
           ...process.env,
@@ -790,18 +846,6 @@ test(
           PATH: buildStubPath(binDir),
         },
         stdio: 'pipe',
-      });
-
-      t.after(async () => {
-        if (cli.pid && cli.exitCode === null && cli.signalCode === null) {
-          try {
-            process.kill(cli.pid, 'SIGKILL');
-          } catch {
-            // Already stopped.
-          }
-        }
-        await killPidFromFile(emulatorPidFile);
-        await killPidFromFile(goPidFile);
       });
 
       const cliExit = new Promise(resolveExit => {
@@ -919,11 +963,14 @@ test('test task fails fast without spawning go when emulator exits before readin
 test('start task reaps go process group when emulator exits unexpectedly mid-run', async t => {
   const root = await mkdtemp(join(tmpdir(), 'yordle-emu-crash-'));
   const binDir = await mkdtemp(join(tmpdir(), 'yordle-bin-emu-crash-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  t.after(() => rm(binDir, { recursive: true, force: true }));
+  const goPidFile = join(root, 'go.pid');
+  t.after(async () => {
+    await killPidFromFile(goPidFile);
+    await rm(root, { recursive: true, force: true });
+    await rm(binDir, { recursive: true, force: true });
+  });
 
   await mkdir(join(root, 'dist'), { recursive: true });
-  const goPidFile = join(root, 'go.pid');
 
   await writeStubExecutable(
     binDir,
@@ -987,11 +1034,22 @@ test(
       const binDir = await mkdtemp(
         join(tmpdir(), `yordle-bin-deploy-sig-${signal}-`),
       );
-      t.after(() => rm(root, { recursive: true, force: true }));
-      t.after(() => rm(binDir, { recursive: true, force: true }));
+      const gcloudPidFile = join(root, 'gcloud.pid');
+      let cli = null;
+      t.after(async () => {
+        if (cli?.pid && cli.exitCode === null && cli.signalCode === null) {
+          try {
+            process.kill(cli.pid, 'SIGKILL');
+          } catch {
+            // Already stopped.
+          }
+        }
+        await killPidFromFile(gcloudPidFile);
+        await rm(root, { recursive: true, force: true });
+        await rm(binDir, { recursive: true, force: true });
+      });
 
       await mkdir(join(root, 'dist'), { recursive: true });
-      const gcloudPidFile = join(root, 'gcloud.pid');
 
       await writeStubExecutable(
         binDir,
@@ -1004,7 +1062,7 @@ test(
         `,
       );
 
-      const cli = spawn(process.execPath, [SCRIPT_PATH, 'deploy'], {
+      cli = spawn(process.execPath, [SCRIPT_PATH, 'deploy'], {
         cwd: root,
         env: {
           ...process.env,
@@ -1012,16 +1070,6 @@ test(
           PATH: buildStubPath(binDir),
         },
         stdio: 'pipe',
-      });
-      t.after(async () => {
-        if (cli.pid && cli.exitCode === null && cli.signalCode === null) {
-          try {
-            process.kill(cli.pid, 'SIGKILL');
-          } catch {
-            // Already stopped.
-          }
-        }
-        await killPidFromFile(gcloudPidFile);
       });
 
       const cliExit = new Promise(resolveExit => {
@@ -1046,12 +1094,23 @@ test(
   async t => {
     const root = await mkdtemp(join(tmpdir(), 'yordle-copy-sig-'));
     const binDir = await mkdtemp(join(tmpdir(), 'yordle-bin-copy-sig-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
-    t.after(() => rm(binDir, { recursive: true, force: true }));
+    const appToolsPidFile = join(root, 'app-tools.pid');
+    let cli = null;
+    t.after(async () => {
+      if (cli?.pid && cli.exitCode === null && cli.signalCode === null) {
+        try {
+          process.kill(cli.pid, 'SIGKILL');
+        } catch {
+          // Already stopped.
+        }
+      }
+      await killPidFromFile(appToolsPidFile);
+      await rm(root, { recursive: true, force: true });
+      await rm(binDir, { recursive: true, force: true });
+    });
 
     await createMinimalAppFixture(root);
     await writeFile(join(root, 'yordle.go'), 'package main');
-    const appToolsPidFile = join(root, 'app-tools.pid');
 
     await writeStubExecutable(
       binDir,
@@ -1064,7 +1123,7 @@ test(
       `,
     );
 
-    const cli = spawn(process.execPath, [SCRIPT_PATH, 'copy'], {
+    cli = spawn(process.execPath, [SCRIPT_PATH, 'copy'], {
       cwd: root,
       env: {
         ...process.env,
@@ -1072,16 +1131,6 @@ test(
         PATH: buildStubPath(binDir),
       },
       stdio: 'pipe',
-    });
-    t.after(async () => {
-      if (cli.pid && cli.exitCode === null && cli.signalCode === null) {
-        try {
-          process.kill(cli.pid, 'SIGKILL');
-        } catch {
-          // Already stopped.
-        }
-      }
-      await killPidFromFile(appToolsPidFile);
     });
 
     const cliExit = new Promise(resolveExit => {
@@ -1097,5 +1146,80 @@ test(
     assert.equal(result.signal, null);
     assert.equal(isPidAlive(appToolsPid), false);
     assert.equal(await pathExists(join(root, 'dist', 'yordle.go')), false);
+  },
+);
+
+test(
+  'test task exits 143 when SIGTERM arrives while emulator is shutting down',
+  { skip: process.platform === 'win32' },
+  async t => {
+    const root = await mkdtemp(join(tmpdir(), 'yordle-emu-shutdown-sig-'));
+    const binDir = await mkdtemp(
+      join(tmpdir(), 'yordle-bin-emu-shutdown-sig-'),
+    );
+    const emulatorPidFile = join(root, 'emulator.pid');
+    const stoppingFile = join(root, 'emulator.stopping');
+    let cli = null;
+    t.after(async () => {
+      if (cli?.pid && cli.exitCode === null && cli.signalCode === null) {
+        try {
+          process.kill(cli.pid, 'SIGKILL');
+        } catch {
+          // Already stopped.
+        }
+      }
+      await killPidFromFile(emulatorPidFile);
+      await rm(root, { recursive: true, force: true });
+      await rm(binDir, { recursive: true, force: true });
+    });
+
+    await writeStubExecutable(
+      binDir,
+      'gcloud',
+      `
+      import { writeFileSync } from 'node:fs';
+      import { createServer } from 'node:http';
+      const server = createServer((_req, res) => {
+        res.writeHead(200);
+        res.end('Ok');
+      });
+      server.listen(23333, () => {
+        writeFileSync(${JSON.stringify(emulatorPidFile)}, String(process.pid));
+      });
+      process.on('SIGTERM', () => {
+        writeFileSync(${JSON.stringify(stoppingFile)}, 'stopping');
+        setTimeout(() => {
+          server.close(() => process.exit(0));
+        }, 400);
+      });
+      `,
+    );
+
+    await writeStubExecutable(binDir, 'go', 'process.exit(0);');
+
+    cli = spawn(process.execPath, [SCRIPT_PATH, 'test'], {
+      cwd: root,
+      env: {
+        ...process.env,
+        CLOUDSDK_CORE_PROJECT: 'local-test',
+        PATH: buildStubPath(binDir),
+      },
+      stdio: 'pipe',
+    });
+
+    const cliExit = new Promise(resolveExit => {
+      cli.once('exit', (code, termSignal) =>
+        resolveExit({ code, signal: termSignal }),
+      );
+    });
+
+    const emulatorPid = Number(await waitForFileText(emulatorPidFile));
+    await waitForFileText(stoppingFile);
+    cli.kill('SIGTERM');
+
+    const result = await cliExit;
+    assert.equal(result.code, 143);
+    assert.equal(result.signal, null);
+    assert.equal(isPidAlive(emulatorPid), false);
   },
 );

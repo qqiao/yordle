@@ -205,7 +205,7 @@ export async function waitForDatastore(
   let exitCodeFromEvent = null;
   let spawnError = null;
   const hasChildExited = () =>
-    childExited || child.exitCode !== null || child.signalCode !== null;
+    childExited || child?.exitCode != null || child?.signalCode != null;
 
   if (hasChildExited()) {
     throw createChildExitedError(child, exitCodeFromEvent);
@@ -264,6 +264,7 @@ export async function waitForDatastore(
           signal: requestSignal,
         });
         await response.body?.cancel?.()?.catch?.(() => {});
+        throwIfTerminated();
         if (response.ok) {
           return;
         }
@@ -479,6 +480,7 @@ async function runWithDatastore(task, project, { root, env }) {
   if (stopError) {
     throw stopError;
   }
+  termination.signal.throwIfAborted();
 }
 
 /**

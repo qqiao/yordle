@@ -296,3 +296,45 @@ test(
     assert.equal(child.exitCode !== null || child.signalCode !== null, true);
   },
 );
+
+test(
+  'stopProcessGroup escalates to SIGKILL for a non-detached child ignoring SIGTERM',
+  { skip: process.platform === 'win32', timeout: 2_000 },
+  async t => {
+    const workDir = await mkdtemp(
+      join(tmpdir(), 'yordle-proc-nondetached-kill-'),
+    );
+    const readyFile = join(workDir, 'ready');
+    t.after(() => rm(workDir, { recursive: true, force: true }));
+
+    const child = spawn(
+      process.execPath,
+      [
+        '-e',
+        [
+          "import('node:fs').then(fs => {",
+          "  process.on('SIGTERM', () => {});",
+          '  fs.writeFileSync(process.argv[1], "ready");',
+          '  setInterval(() => {}, 1000);',
+          '});',
+        ].join('\n'),
+        readyFile,
+      ],
+      { detached: false, stdio: 'ignore' },
+    );
+    t.after(() => {
+      if (child.exitCode === null && child.signalCode === null) {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // Ignore if already exited.
+        }
+      }
+    });
+
+    await waitForFileContent(readyFile);
+    await stopProcessGroup(child, { graceMs: 100 });
+
+    assert.equal(child.signalCode, 'SIGKILL');
+  },
+);
