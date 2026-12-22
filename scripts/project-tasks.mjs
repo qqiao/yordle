@@ -561,18 +561,21 @@ export async function runProjectTask(
   await runWithDatastore(task, project, { root, env });
 }
 
-let invokedPath = process.argv[1];
-if (invokedPath !== undefined) {
-  invokedPath = resolve(invokedPath);
+const invokedPath = process.argv[1];
+const resolvedPath =
+  invokedPath === undefined ? undefined : resolve(invokedPath);
+let canonicalPath = resolvedPath;
+if (resolvedPath !== undefined) {
   try {
-    invokedPath = realpathSync(invokedPath);
+    canonicalPath = realpathSync(resolvedPath);
   } catch {
     // An importing process may supply an entrypoint that does not exist.
   }
 }
 if (
-  invokedPath !== undefined &&
-  import.meta.url === pathToFileURL(invokedPath).href
+  resolvedPath !== undefined &&
+  (import.meta.url === pathToFileURL(resolvedPath).href ||
+    import.meta.url === pathToFileURL(canonicalPath).href)
 ) {
   try {
     if (process.argv.length > 3) {
