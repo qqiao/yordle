@@ -32,7 +32,8 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises';
-import { createServer } from 'node:net';
+import { syncBuiltinESMExports } from 'node:module';
+import net, { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -670,6 +671,59 @@ test('waitForDatastore fails immediately on early exit, child error, abort signa
     /Timed out waiting for the Datastore emulator/,
   );
 });
+
+for (const code of ['ECONNRESET', 'EPIPE']) {
+  test(`TCP probe reports ${code} as an occupied port without spawning gcloud`, async t => {
+    const root = await mkdtemp(join(tmpdir(), 'yordle-probe-error-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const binDir = join(root, 'bin');
+    await mkdir(binDir);
+    const spawnedMarker = join(root, 'gcloud.spawned');
+    await writeStubExecutable(
+      binDir,
+      'gcloud',
+      `
+      import { writeFileSync } from 'node:fs';
+      writeFileSync(${JSON.stringify(spawnedMarker)}, 'spawned');
+      process.exit(99);
+      `,
+    );
+
+    const socket = new EventEmitter();
+    socket.setTimeout = () => {};
+    socket.unref = t.mock.fn();
+    socket.destroy = t.mock.fn();
+    const connection = t.mock.method(net, 'createConnection', () => {
+      queueMicrotask(() =>
+        socket.emit(
+          'error',
+          Object.assign(new Error(`simulated ${code}`), { code }),
+        ),
+      );
+      return socket;
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(
+        runProjectTask('test', {
+          cwd: root,
+          env: {
+            ...process.env,
+            CLOUDSDK_CORE_PROJECT: 'local-test',
+            PATH: buildStubPath(binDir),
+          },
+        }),
+        /Port 23333 is already in use on /,
+      );
+      assert.equal(socket.unref.mock.callCount(), 1);
+      assert.equal(socket.destroy.mock.callCount(), 1);
+      assert.equal(await pathExists(spawnedMarker), false);
+    } finally {
+      connection.mock.restore();
+      syncBuiltinESMExports();
+    }
+  });
+}
 
 test('test task fails fast without spawning gcloud when port 23333 is occupied', async t => {
   const root = await mkdtemp(join(tmpdir(), 'yordle-port-busy-'));

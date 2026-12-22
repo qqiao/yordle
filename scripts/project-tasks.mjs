@@ -91,6 +91,7 @@ function isExcludedRelativePath(relativePath) {
 function checkAddressListening(host, port) {
   return new Promise((resolveCheck, rejectCheck) => {
     const socket = createConnection({ host, port });
+    socket.unref();
     socket.setTimeout(500);
     socket.once('connect', () => {
       socket.destroy();
@@ -98,6 +99,10 @@ function checkAddressListening(host, port) {
     });
     socket.once('error', error => {
       socket.destroy();
+      if (error.code === 'ECONNRESET' || error.code === 'EPIPE') {
+        rejectCheck(new Error(`Port ${port} is already in use on ${host}`));
+        return;
+      }
       if (
         [
           'ECONNREFUSED',
