@@ -18,6 +18,8 @@
  */
 
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -67,8 +69,9 @@ test('startCommand resolves on exit code 0 and passes args without shell interpo
   child.stdout.on('data', chunk => {
     stdout += chunk.toString('utf8');
   });
+  const stdoutEnded = once(child.stdout, 'end');
 
-  await completion;
+  await Promise.all([completion, stdoutEnded]);
   assert.equal(stdout, payload);
 });
 
@@ -229,6 +232,7 @@ test(
       ['-e', parentScript, grandchildScript, pidFile],
       { stdio: 'ignore' },
     );
+    t.after(() => stopProcessGroup(child, { graceMs: 50 }));
 
     const grandchildPid = Number(await waitForFileContent(pidFile));
     t.after(() => {
@@ -250,5 +254,45 @@ test(
       await delay(20);
     }
     assert.equal(isProcessAlive(grandchildPid), false);
+  },
+);
+
+test(
+  'stopProcessGroup terminates a non-detached child on POSIX without deadlocking',
+  { skip: process.platform === 'win32', timeout: 2_000 },
+  async t => {
+    const workDir = await mkdtemp(join(tmpdir(), 'yordle-proc-nondetached-'));
+    const readyFile = join(workDir, 'ready');
+    t.after(() => rm(workDir, { recursive: true, force: true }));
+
+    const child = spawn(
+      process.execPath,
+      [
+        '-e',
+        [
+          "import('node:fs').then(fs => {",
+          "  process.on('SIGTERM', () => process.exit(0));",
+          '  fs.writeFileSync(process.argv[1], "ready");',
+          '  setInterval(() => {}, 1000);',
+          '});',
+        ].join('\n'),
+        readyFile,
+      ],
+      { detached: false, stdio: 'ignore' },
+    );
+    t.after(() => {
+      if (child.exitCode === null && child.signalCode === null) {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // Ignore if already exited.
+        }
+      }
+    });
+
+    await waitForFileContent(readyFile);
+    await stopProcessGroup(child, { graceMs: 200 });
+
+    assert.equal(child.exitCode !== null || child.signalCode !== null, true);
   },
 );

@@ -182,6 +182,15 @@ export async function copyApplication({ cwd = process.cwd() } = {}) {
   );
 }
 
+function createChildExitedError(child, exitCodeFromEvent) {
+  const error = new Error('Datastore emulator exited before becoming ready');
+  const exitCode =
+    typeof exitCodeFromEvent === 'number' ? exitCodeFromEvent : child?.exitCode;
+  error.exitCode =
+    typeof exitCode === 'number' && exitCode !== 0 ? exitCode : 1;
+  return error;
+}
+
 /**
  * Polls the local Datastore emulator until it responds with an OK status, the
  * emulator exits early, the caller signal aborts, or timeoutMs elapses.
@@ -193,22 +202,42 @@ export async function waitForDatastore(
   signal?.throwIfAborted();
 
   let childExited = false;
+  let exitCodeFromEvent = null;
+  let spawnError = null;
   const hasChildExited = () =>
     childExited || child.exitCode !== null || child.signalCode !== null;
 
   if (hasChildExited()) {
-    throw new Error('Datastore emulator exited before becoming ready');
+    throw createChildExitedError(child, exitCodeFromEvent);
   }
 
   const exitController = new AbortController();
-  const onChildExit = () => {
+  const onChildExit = code => {
     childExited = true;
+    exitCodeFromEvent = code;
     exitController.abort();
+  };
+  const onChildError = error => {
+    spawnError = error;
+    exitController.abort(error);
   };
   const canListen = typeof child?.once === 'function';
   if (canListen) {
     child.once('exit', onChildExit);
+    child.once('error', onChildError);
   }
+
+  const throwIfTerminated = () => {
+    if (signal?.aborted) {
+      signal.throwIfAborted();
+    }
+    if (spawnError) {
+      throw spawnError;
+    }
+    if (hasChildExited()) {
+      throw createChildExitedError(child, exitCodeFromEvent);
+    }
+  };
 
   const waitSignal = signal
     ? AbortSignal.any([signal, exitController.signal])
@@ -218,37 +247,31 @@ export async function waitForDatastore(
 
   try {
     while (Date.now() < deadline) {
-      signal?.throwIfAborted();
-      if (hasChildExited()) {
-        throw new Error('Datastore emulator exited before becoming ready');
+      throwIfTerminated();
+
+      const remainingBeforeFetch = deadline - Date.now();
+      if (remainingBeforeFetch <= 0) {
+        break;
       }
 
       const requestSignal = AbortSignal.any([
         waitSignal,
-        AbortSignal.timeout(1_000),
+        AbortSignal.timeout(Math.min(1_000, remainingBeforeFetch)),
       ]);
 
       try {
         const response = await fetchHealth(`http://${DATASTORE_HOST}/`, {
           signal: requestSignal,
         });
+        await response.body?.cancel?.()?.catch?.(() => {});
         if (response.ok) {
           return;
         }
-        await response.body?.cancel?.().catch?.(() => {});
       } catch {
-        if (signal?.aborted) {
-          signal.throwIfAborted();
-        }
-        if (hasChildExited()) {
-          throw new Error('Datastore emulator exited before becoming ready');
-        }
+        throwIfTerminated();
       }
 
-      signal?.throwIfAborted();
-      if (hasChildExited()) {
-        throw new Error('Datastore emulator exited before becoming ready');
-      }
+      throwIfTerminated();
 
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
@@ -260,57 +283,98 @@ export async function waitForDatastore(
           signal: waitSignal,
         });
       } catch {
-        if (signal?.aborted) {
-          signal.throwIfAborted();
-        }
-        if (hasChildExited()) {
-          throw new Error('Datastore emulator exited before becoming ready');
-        }
+        throwIfTerminated();
       }
     }
 
-    signal?.throwIfAborted();
-    if (hasChildExited()) {
-      throw new Error('Datastore emulator exited before becoming ready');
-    }
+    throwIfTerminated();
 
     throw new Error('Timed out waiting for the Datastore emulator');
   } finally {
     if (canListen) {
       if (typeof child.off === 'function') {
         child.off('exit', onChildExit);
+        child.off('error', onChildError);
       } else if (typeof child.removeListener === 'function') {
         child.removeListener('exit', onChildExit);
+        child.removeListener('error', onChildError);
       }
     }
   }
 }
 
-async function runWithDatastore(task, project, { root, env }) {
-  const signalController = new AbortController();
+function createTerminationContext() {
+  const controller = new AbortController();
   const signalPromise = new Promise((_, reject) => {
-    signalController.signal.addEventListener(
+    controller.signal.addEventListener(
       'abort',
-      () => reject(signalController.signal.reason),
+      () => reject(controller.signal.reason),
       { once: true },
     );
   });
   signalPromise.catch(() => {});
 
   const onSignal = signalName => {
-    if (signalController.signal.aborted) {
+    if (controller.signal.aborted) {
       return;
     }
     const error = new Error(`Received ${signalName}`);
     error.exitCode = SIGNAL_EXIT_CODES[signalName] ?? 1;
     error.signal = signalName;
-    signalController.abort(error);
+    controller.abort(error);
   };
   const onSigint = () => onSignal('SIGINT');
   const onSigterm = () => onSignal('SIGTERM');
 
   process.on('SIGINT', onSigint);
   process.on('SIGTERM', onSigterm);
+
+  return {
+    signal: controller.signal,
+    signalPromise,
+    cleanup: () => {
+      process.off('SIGINT', onSigint);
+      process.off('SIGTERM', onSigterm);
+    },
+  };
+}
+
+async function runManagedCommand(command, args, options) {
+  const termination = createTerminationContext();
+  let childProcess = null;
+  let primaryError = null;
+  let stopError = null;
+
+  try {
+    childProcess = startCommand(command, args, options);
+    await Promise.race([childProcess.completion, termination.signalPromise]);
+  } catch (error) {
+    primaryError = error;
+    throw error;
+  } finally {
+    const stopResults = childProcess
+      ? await Promise.allSettled([stopProcessGroup(childProcess.child)])
+      : [];
+    termination.cleanup();
+
+    if (!primaryError) {
+      const rejectedStop = stopResults.find(
+        result => result.status === 'rejected',
+      );
+      if (rejectedStop) {
+        stopError = rejectedStop.reason;
+      }
+    }
+  }
+
+  if (stopError) {
+    throw stopError;
+  }
+  termination.signal.throwIfAborted();
+}
+
+async function runWithDatastore(task, project, { root, env }) {
+  const termination = createTerminationContext();
 
   let emulator = null;
   let goProcess = null;
@@ -320,7 +384,7 @@ async function runWithDatastore(task, project, { root, env }) {
 
   try {
     await ensurePortAvailable(DATASTORE_PORT);
-    signalController.signal.throwIfAborted();
+    termination.signal.throwIfAborted();
 
     const datastoreEnvironment = {
       ...env,
@@ -346,26 +410,28 @@ async function runWithDatastore(task, project, { root, env }) {
     );
 
     const emulatorExitedUnexpectedly = emulator.completion.then(() => {
-      throw new Error('Datastore emulator exited unexpectedly');
+      const error = new Error('Datastore emulator exited unexpectedly');
+      error.exitCode = 1;
+      throw error;
     });
     emulatorExitedUnexpectedly.catch(() => {});
 
     waitController = new AbortController();
     const combinedWaitSignal = AbortSignal.any([
-      signalController.signal,
+      termination.signal,
       waitController.signal,
     ]);
     try {
       await Promise.race([
         waitForDatastore(emulator.child, { signal: combinedWaitSignal }),
         emulatorExitedUnexpectedly,
-        signalPromise,
+        termination.signalPromise,
       ]);
     } finally {
       waitController.abort();
     }
 
-    signalController.signal.throwIfAborted();
+    termination.signal.throwIfAborted();
 
     const goArgs =
       task === 'test'
@@ -381,7 +447,7 @@ async function runWithDatastore(task, project, { root, env }) {
     await Promise.race([
       goProcess.completion,
       emulatorExitedUnexpectedly,
-      signalPromise,
+      termination.signalPromise,
     ]);
   } catch (error) {
     primaryError = error;
@@ -398,8 +464,7 @@ async function runWithDatastore(task, project, { root, env }) {
     }
     const stopResults = await Promise.allSettled(stops);
 
-    process.off('SIGINT', onSigint);
-    process.off('SIGTERM', onSigterm);
+    termination.cleanup();
 
     if (!primaryError) {
       const rejectedStop = stopResults.find(
@@ -440,23 +505,21 @@ export async function runProjectTask(
   }
 
   if (task === 'copy') {
-    const { completion } = startCommand(
+    await runManagedCommand(
       'app-tools',
       ['buildinfo', 'generate', '-f', 'build_info.json'],
       { cwd: root, env },
     );
-    await completion;
     await copyApplication({ cwd: root });
     return;
   }
 
   if (task === 'deploy') {
-    const { completion } = startCommand(
+    await runManagedCommand(
       'gcloud',
       ['-q', 'app', 'deploy', '--no-promote', `--project=${project}`],
       { cwd: join(root, 'dist'), env },
     );
-    await completion;
     return;
   }
 
@@ -469,6 +532,9 @@ if (
   import.meta.url === pathToFileURL(resolve(invokedPath)).href
 ) {
   try {
+    if (process.argv.length > 3) {
+      throw new Error(USAGE_MESSAGE);
+    }
     await runProjectTask(process.argv[2]);
   } catch (error) {
     if (!error?.signal) {

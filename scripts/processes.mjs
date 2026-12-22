@@ -86,15 +86,33 @@ export function startCommand(command, args = [], options = {}) {
 }
 
 function sendGroupSignal(child, signal) {
-  try {
-    if (process.platform === 'win32') {
+  if (process.platform === 'win32') {
+    try {
       child.kill(signal);
-      return;
+    } catch (error) {
+      if (error.code !== 'ESRCH') {
+        throw error;
+      }
     }
+    return;
+  }
+
+  try {
     process.kill(-child.pid, signal);
   } catch (error) {
     if (error.code !== 'ESRCH') {
       throw error;
+    }
+    // Fall back to signaling the child directly when it is not a process-group
+    // leader (for example, a non-detached spawn()).
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill(signal);
+      } catch (killError) {
+        if (killError.code !== 'ESRCH') {
+          throw killError;
+        }
+      }
     }
   }
 }

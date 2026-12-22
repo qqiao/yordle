@@ -20,6 +20,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
+import { EventEmitter } from 'node:events';
 import {
   chmod,
   lstat,
@@ -32,7 +33,7 @@ import {
 } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -125,6 +126,23 @@ async function waitForPidExit(pid, timeoutMs = 2_000) {
   return !isPidAlive(pid);
 }
 
+function buildStubPath(binDir) {
+  return [binDir, dirname(process.execPath), process.env.PATH]
+    .filter(Boolean)
+    .join(delimiter);
+}
+
+async function killPidFromFile(pidFile) {
+  try {
+    const pid = Number((await readFile(pidFile, 'utf8')).trim());
+    if (Number.isInteger(pid) && pid > 0) {
+      process.kill(pid, 'SIGKILL');
+    }
+  } catch {
+    // File not created yet or process already exited.
+  }
+}
+
 async function listenOnAddress(host, port) {
   const server = createServer();
   await new Promise((resolveListen, rejectListen) => {
@@ -140,8 +158,8 @@ async function closeServer(server) {
   });
 }
 
-test('CLI rejects missing or invalid task names with exit code 1', async () => {
-  for (const args of [[], ['unknown']]) {
+test('CLI rejects missing, invalid, or extra task arguments with exit code 1', async () => {
+  for (const args of [[], ['unknown'], ['clean', 'extra']]) {
     await assert.rejects(
       execFileAsync(process.execPath, [SCRIPT_PATH, ...args]),
       error =>
@@ -349,7 +367,7 @@ test('runProjectTask copy invokes app-tools buildinfo generate and copies into d
     env: {
       ...process.env,
       CLOUDSDK_CORE_PROJECT: 'local-test',
-      PATH: `${binDir}:${process.env.PATH}`,
+      PATH: buildStubPath(binDir),
     },
   });
 
@@ -370,8 +388,9 @@ test('runProjectTask copy invokes app-tools buildinfo generate and copies into d
   );
 });
 
-test('waitForDatastore polls until healthy and forwards combined abort signal', async () => {
+test('waitForDatastore polls until healthy, cancels response bodies, and forwards combined abort signal', async () => {
   let attempts = 0;
+  let cancelledCount = 0;
   const child = { exitCode: null, signalCode: null };
   const controller = new AbortController();
 
@@ -386,25 +405,104 @@ test('waitForDatastore polls until healthy and forwards combined abort signal', 
         throw new Error('ECONNREFUSED');
       }
       if (attempts === 2) {
-        return { ok: false, status: 503 };
+        return {
+          ok: false,
+          status: 503,
+          body: {
+            cancel: async () => {
+              cancelledCount += 1;
+            },
+          },
+        };
       }
-      return { ok: true, status: 200 };
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          cancel: async () => {
+            cancelledCount += 1;
+          },
+        },
+      };
     },
   });
 
   assert.equal(attempts, 3);
+  assert.equal(cancelledCount, 2);
 });
 
-test('waitForDatastore fails immediately on early exit, abort signal, or timeout', async () => {
+test('waitForDatastore caps per-request timeout to remaining timeoutMs', async () => {
+  const startedAt = Date.now();
   await assert.rejects(
     waitForDatastore(
-      { exitCode: 1, signalCode: null },
+      { exitCode: null, signalCode: null },
+      {
+        timeoutMs: 80,
+        fetchHealth: async (_url, init) => {
+          await new Promise((_, reject) => {
+            init.signal.addEventListener(
+              'abort',
+              () => reject(init.signal.reason),
+              { once: true },
+            );
+          });
+        },
+      },
+    ),
+    /Timed out waiting for the Datastore emulator/,
+  );
+  const elapsedMs = Date.now() - startedAt;
+  assert.ok(
+    elapsedMs < 500,
+    `Expected timeout close to 80ms, took ${elapsedMs}ms`,
+  );
+});
+
+test('waitForDatastore fails immediately on early exit, child error, abort signal, or timeout', async () => {
+  await assert.rejects(
+    waitForDatastore(
+      { exitCode: 5, signalCode: null },
       {
         timeoutMs: 2_000,
         fetchHealth: async () => ({ ok: false }),
       },
     ),
-    /Datastore emulator exited before becoming ready/,
+    error =>
+      error instanceof Error &&
+      error.exitCode === 5 &&
+      /Datastore emulator exited before becoming ready/.test(error.message),
+  );
+
+  await assert.rejects(
+    waitForDatastore(
+      { exitCode: 0, signalCode: null },
+      {
+        timeoutMs: 2_000,
+        fetchHealth: async () => ({ ok: false }),
+      },
+    ),
+    error =>
+      error instanceof Error &&
+      error.exitCode === 1 &&
+      /Datastore emulator exited before becoming ready/.test(error.message),
+  );
+
+  const errorChild = new EventEmitter();
+  errorChild.exitCode = null;
+  errorChild.signalCode = null;
+  setTimeout(() => {
+    const spawnErr = new Error('spawn gcloud ENOENT');
+    spawnErr.code = 'ENOENT';
+    errorChild.emit('error', spawnErr);
+  }, 20);
+  await assert.rejects(
+    waitForDatastore(errorChild, {
+      timeoutMs: 5_000,
+      fetchHealth: async () => {
+        throw new Error('ECONNREFUSED');
+      },
+    }),
+    { code: 'ENOENT' },
   );
 
   const abortedController = new AbortController();
@@ -488,7 +586,7 @@ test('test task fails fast without spawning gcloud when port 23333 is occupied',
           env: {
             ...process.env,
             CLOUDSDK_CORE_PROJECT: 'local-test',
-            PATH: `${binDir}:${process.env.PATH}`,
+            PATH: buildStubPath(binDir),
           },
         }),
         /23333|EADDRINUSE/,
@@ -580,7 +678,7 @@ test('test task starts emulator, runs go test, propagates exit code, and reaps p
   const taskEnv = {
     ...process.env,
     CLOUDSDK_CORE_PROJECT: 'local-test',
-    PATH: `${binDir}:${process.env.PATH}`,
+    PATH: buildStubPath(binDir),
   };
 
   await runProjectTask('test', { cwd: root, env: taskEnv });
@@ -689,9 +787,21 @@ test(
         env: {
           ...process.env,
           CLOUDSDK_CORE_PROJECT: 'local-test',
-          PATH: `${binDir}:${process.env.PATH}`,
+          PATH: buildStubPath(binDir),
         },
         stdio: 'pipe',
+      });
+
+      t.after(async () => {
+        if (cli.pid && cli.exitCode === null && cli.signalCode === null) {
+          try {
+            process.kill(cli.pid, 'SIGKILL');
+          } catch {
+            // Already stopped.
+          }
+        }
+        await killPidFromFile(emulatorPidFile);
+        await killPidFromFile(goPidFile);
       });
 
       const cliExit = new Promise(resolveExit => {
@@ -702,18 +812,6 @@ test(
 
       const emulatorPid = Number(await waitForFileText(emulatorPidFile));
       const goPid = Number(await waitForFileText(goPidFile));
-
-      t.after(() => {
-        for (const pid of [cli.pid, emulatorPid, goPid]) {
-          if (pid) {
-            try {
-              process.kill(pid, 'SIGKILL');
-            } catch {
-              // Already stopped.
-            }
-          }
-        }
-      });
 
       const goMeta = JSON.parse(await readFile(goArgsFile, 'utf8'));
       assert.deepEqual(goMeta.args, ['run', '-tags', 'local', '.']);
@@ -759,7 +857,7 @@ test('deploy task runs gcloud app deploy in dist/ with --no-promote and project 
   const env = {
     ...process.env,
     CLOUDSDK_CORE_PROJECT: 'stub-project',
-    PATH: `${binDir}:${process.env.PATH}`,
+    PATH: buildStubPath(binDir),
   };
 
   await runProjectTask('deploy', { cwd: root, env });
@@ -807,10 +905,13 @@ test('test task fails fast without spawning go when emulator exits before readin
       env: {
         ...process.env,
         CLOUDSDK_CORE_PROJECT: 'local-test',
-        PATH: `${binDir}:${process.env.PATH}`,
+        PATH: buildStubPath(binDir),
       },
     }),
-    /exited/i,
+    error =>
+      error instanceof Error &&
+      error.exitCode === 5 &&
+      /exited/i.test(error.message),
   );
   assert.equal(await pathExists(goSpawnedMarker), false);
 });
@@ -862,7 +963,7 @@ test('start task reaps go process group when emulator exits unexpectedly mid-run
       env: {
         ...process.env,
         CLOUDSDK_CORE_PROJECT: 'local-test',
-        PATH: `${binDir}:${process.env.PATH}`,
+        PATH: buildStubPath(binDir),
       },
     }),
     error => error instanceof Error && error.exitCode === 7,
@@ -871,3 +972,130 @@ test('start task reaps go process group when emulator exits unexpectedly mid-run
   const goPid = Number((await readFile(goPidFile, 'utf8')).trim());
   assert.equal(isPidAlive(goPid), false);
 });
+
+test(
+  'deploy task terminates detached gcloud child on SIGINT (130) and SIGTERM (143)',
+  { skip: process.platform === 'win32' },
+  async t => {
+    for (const [signal, expectedExitCode] of [
+      ['SIGINT', 130],
+      ['SIGTERM', 143],
+    ]) {
+      const root = await mkdtemp(
+        join(tmpdir(), `yordle-deploy-sig-${signal}-`),
+      );
+      const binDir = await mkdtemp(
+        join(tmpdir(), `yordle-bin-deploy-sig-${signal}-`),
+      );
+      t.after(() => rm(root, { recursive: true, force: true }));
+      t.after(() => rm(binDir, { recursive: true, force: true }));
+
+      await mkdir(join(root, 'dist'), { recursive: true });
+      const gcloudPidFile = join(root, 'gcloud.pid');
+
+      await writeStubExecutable(
+        binDir,
+        'gcloud',
+        `
+        import { writeFileSync } from 'node:fs';
+        process.on('SIGTERM', () => {});
+        writeFileSync(${JSON.stringify(gcloudPidFile)}, String(process.pid));
+        setInterval(() => {}, 1000);
+        `,
+      );
+
+      const cli = spawn(process.execPath, [SCRIPT_PATH, 'deploy'], {
+        cwd: root,
+        env: {
+          ...process.env,
+          CLOUDSDK_CORE_PROJECT: 'stub-project',
+          PATH: buildStubPath(binDir),
+        },
+        stdio: 'pipe',
+      });
+      t.after(async () => {
+        if (cli.pid && cli.exitCode === null && cli.signalCode === null) {
+          try {
+            process.kill(cli.pid, 'SIGKILL');
+          } catch {
+            // Already stopped.
+          }
+        }
+        await killPidFromFile(gcloudPidFile);
+      });
+
+      const cliExit = new Promise(resolveExit => {
+        cli.once('exit', (code, termSignal) =>
+          resolveExit({ code, signal: termSignal }),
+        );
+      });
+
+      const gcloudPid = Number(await waitForFileText(gcloudPidFile));
+      cli.kill(signal);
+      const result = await cliExit;
+      assert.equal(result.code, expectedExitCode);
+      assert.equal(result.signal, null);
+      assert.equal(isPidAlive(gcloudPid), false);
+    }
+  },
+);
+
+test(
+  'copy task terminates detached app-tools child on SIGTERM (143) without copying',
+  { skip: process.platform === 'win32' },
+  async t => {
+    const root = await mkdtemp(join(tmpdir(), 'yordle-copy-sig-'));
+    const binDir = await mkdtemp(join(tmpdir(), 'yordle-bin-copy-sig-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    t.after(() => rm(binDir, { recursive: true, force: true }));
+
+    await createMinimalAppFixture(root);
+    await writeFile(join(root, 'yordle.go'), 'package main');
+    const appToolsPidFile = join(root, 'app-tools.pid');
+
+    await writeStubExecutable(
+      binDir,
+      'app-tools',
+      `
+      import { writeFileSync } from 'node:fs';
+      process.on('SIGTERM', () => {});
+      writeFileSync(${JSON.stringify(appToolsPidFile)}, String(process.pid));
+      setInterval(() => {}, 1000);
+      `,
+    );
+
+    const cli = spawn(process.execPath, [SCRIPT_PATH, 'copy'], {
+      cwd: root,
+      env: {
+        ...process.env,
+        CLOUDSDK_CORE_PROJECT: 'local-test',
+        PATH: buildStubPath(binDir),
+      },
+      stdio: 'pipe',
+    });
+    t.after(async () => {
+      if (cli.pid && cli.exitCode === null && cli.signalCode === null) {
+        try {
+          process.kill(cli.pid, 'SIGKILL');
+        } catch {
+          // Already stopped.
+        }
+      }
+      await killPidFromFile(appToolsPidFile);
+    });
+
+    const cliExit = new Promise(resolveExit => {
+      cli.once('exit', (code, termSignal) =>
+        resolveExit({ code, signal: termSignal }),
+      );
+    });
+
+    const appToolsPid = Number(await waitForFileText(appToolsPidFile));
+    cli.kill('SIGTERM');
+    const result = await cliExit;
+    assert.equal(result.code, 143);
+    assert.equal(result.signal, null);
+    assert.equal(isPidAlive(appToolsPid), false);
+    assert.equal(await pathExists(join(root, 'dist', 'yordle.go')), false);
+  },
+);
