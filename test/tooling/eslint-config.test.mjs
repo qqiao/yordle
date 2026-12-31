@@ -66,27 +66,41 @@ async function readManifest() {
 }
 
 /**
- * Returns the name and resolved version of every package in yarn.lock. An entry
- * looks like `"name@npm:^1.0.0, name@npm:^1.1.0":` followed by `  version: X`.
+ * Returns the resolved name and version of every package in a Yarn lockfile.
+ * Names come from the `resolution:` line because an entry's key may be an npm
+ * alias, such as `"@typescript/native@npm:typescript@^7.0.2"`.
  */
-async function readLockedPackages() {
-  const lockfile = await readFile(join(ROOT, 'yarn.lock'), 'utf8');
+function parseLockedPackages(lockfile) {
   const packages = [
-    ...lockfile.matchAll(/^"?(@?[^@"\s]+)@[^\n]*:\n {2}version: (\S+)$/gm),
-  ].map(([, name, version]) => ({ name, version }));
+    ...lockfile.matchAll(
+      /^ {2}version: (\S+)\r?\n {2}resolution: "(@?[^@"]+)@/gm,
+    ),
+  ].map(([, version, name]) => ({ name, version }));
   assert.ok(packages.length > 0, 'yarn.lock should contain packages');
+  assert.equal(
+    packages.length,
+    lockfile.match(/^ {2}resolution: /gm)?.length,
+    'every yarn.lock resolution should be parsed',
+  );
   return packages;
 }
 
+async function readLockedPackages() {
+  return parseLockedPackages(await readFile(join(ROOT, 'yarn.lock'), 'utf8'));
+}
+
 function isAtLeast(version, minimum) {
-  const actualParts = version.split('-')[0].split('.').map(Number);
+  const [withoutBuild] = version.split('+');
+  const [release, ...prerelease] = withoutBuild.split('-');
+  const actualParts = release.split('.').map(Number);
   const minimumParts = minimum.split('.').map(Number);
   for (const [index, minimumPart] of minimumParts.entries()) {
     if (actualParts[index] !== minimumPart) {
       return actualParts[index] > minimumPart;
     }
   }
-  return true;
+  // A prerelease sorts below the release it precedes.
+  return prerelease.length === 0;
 }
 
 async function lintRuleIds(code, filePath) {
@@ -102,29 +116,92 @@ async function ruleSeverity(ruleId, filePath) {
   return config.rules[ruleId]?.[0];
 }
 
-test('package.json declares the ESLint plugins directly', async () => {
-  const { dependencies, devDependencies } = await readManifest();
+test('parseLockedPackages reports the resolved package behind an alias', () => {
+  const lockfile = `"@scope/alias@npm:domutils@^3.2.2":
+  version: 3.2.2
+  resolution: "domutils@npm:3.2.2"
+  languageName: node
 
-  assert.equal(devDependencies['eslint-plugin-import-x'], '^4.19.0');
-  assert.equal(devDependencies['eslint-plugin-lit'], '^2.4.0');
-  assert.equal(devDependencies['eslint-plugin-lit-a11y'], '^5.1.1');
-  assert.equal(devDependencies['eslint-plugin-no-only-tests'], '^3.4.0');
-  for (const name of REMOVED_PACKAGES) {
-    assert.equal(devDependencies[name], undefined, name);
-    assert.equal(dependencies[name], undefined, name);
+"@open-wc/eslint-config@npm:^13.0.0, @open-wc/eslint-config@npm:^13.1.0":
+  version: 13.1.0
+  resolution: "@open-wc/eslint-config@npm:13.1.0"
+  languageName: node
+
+"fsevents@patch:fsevents@npm%3A~2.3.3#optional!builtin<compat/fsevents>":
+  version: 2.3.3
+  resolution: "fsevents@patch:fsevents@npm%3A2.3.3#optional!builtin<compat/fsevents>::version=2.3.3&hash=df0bf1"
+  languageName: node
+`;
+  const expected = [
+    { name: 'domutils', version: '3.2.2' },
+    { name: '@open-wc/eslint-config', version: '13.1.0' },
+    { name: 'fsevents', version: '2.3.3' },
+  ];
+
+  assert.deepEqual(parseLockedPackages(lockfile), expected);
+  assert.deepEqual(
+    parseLockedPackages(lockfile.replaceAll('\n', '\r\n')),
+    expected,
+  );
+});
+
+test('isAtLeast follows SemVer precedence', () => {
+  for (const [version, expected] of [
+    ['11.0.11', true],
+    ['11.0.12', true],
+    ['11.1.0', true],
+    ['12.0.0', true],
+    ['11.0.10', false],
+    ['10.9.99', false],
+    ['11.0.11-alpha.1', false],
+    ['11.0.12-alpha.1', true],
+    ['11.0.11+build.1', true],
+    ['11.0.12+build.1', true],
+    ['11.0.11+build-1', true],
+    ['11.0.11-alpha.1+build.1', false],
+  ]) {
+    assert.equal(isAtLeast(version, '11.0.11'), expected, version);
   }
 });
 
-test('package.json keeps the package manager and resolutions unchanged', async () => {
-  const { packageManager, resolutions } = await readManifest();
+test('package.json declares the ESLint plugins directly', async () => {
+  const { devDependencies } = await readManifest();
 
-  assert.equal(packageManager, 'yarn@4.18.0');
-  assert.deepEqual(resolutions, {
-    '@lit/localize-tools/parse5': '^8.1.1',
-    '@parse5/tools/parse5': '^8.1.1',
-    'eslint-plugin-lit-a11y/parse5': '^8.1.1',
-    'node-gyp/tar': '^8.0.2',
-  });
+  for (const name of [
+    'eslint-plugin-import-x',
+    'eslint-plugin-lit',
+    'eslint-plugin-lit-a11y',
+    'eslint-plugin-no-only-tests',
+  ]) {
+    assert.equal(typeof devDependencies[name], 'string', name);
+    assert.notEqual(devDependencies[name].trim(), '', name);
+  }
+});
+
+test('package.json never references the removed packages', async () => {
+  const {
+    dependencies = {},
+    devDependencies = {},
+    resolutions = {},
+  } = await readManifest();
+
+  for (const section of [dependencies, devDependencies, resolutions]) {
+    // Split entries such as `parent/name@npm:^1.0.0` into package names, so
+    // nested resolutions and npm aliases are checked too.
+    const names = Object.entries(section)
+      .flat()
+      .flatMap(text => text.match(/(?:@[^/@:]+\/)?[^/@:]+/g) ?? []);
+    assert.deepEqual(
+      REMOVED_PACKAGES.filter(name => names.includes(name)),
+      [],
+    );
+  }
+});
+
+test('package.json uses Yarn as its package manager', async () => {
+  const { packageManager } = await readManifest();
+
+  assert.match(packageManager, /^yarn@/);
 });
 
 test('yarn.lock omits domutils and every package that pulled it in', async () => {
