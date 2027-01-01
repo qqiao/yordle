@@ -73,7 +73,7 @@ async function readManifest() {
 function parseLockedPackages(lockfile) {
   const packages = [
     ...lockfile.matchAll(
-      /^ {2}version: (\S+)\r?\n {2}resolution: "(@?[^@"]+)@/gm,
+      /^ {2}version: (\S+)\r?\n {2}resolution: "(?:@?[^@"]+@patch:)*(@?[^@"]+)@/gm,
     ),
   ].map(([, version, name]) => ({ name, version }));
   assert.ok(packages.length > 0, 'yarn.lock should contain packages');
